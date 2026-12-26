@@ -65,6 +65,12 @@ async def send_email(
         )
     except (smtplib.SMTPException, OSError) as e:
         raise NotificationChannelError(f"Az e-mail küldése sikertelen: {e}")
+    except ValueError:
+        # Pl. ékezetes SMTP jelszó vagy sortörés a feladóban.
+        raise NotificationChannelError(
+            "Az e-mail beállítások nem támogatott karaktert tartalmaznak. "
+            "Ellenőrizd a felhasználónevet, a jelszót és a címeket."
+        )
 
 
 async def send_telegram(
@@ -81,6 +87,10 @@ async def send_telegram(
     try:
         async with httpx.AsyncClient(timeout=SEND_TIMEOUT_SECONDS) as client:
             response = await client.post(url, json=payload)
+    except httpx.InvalidURL:
+        raise NotificationChannelError(
+            "A Telegram bot token érvénytelen karaktert tartalmaz."
+        )
     except httpx.HTTPError as e:
         # A kivétel szövege tartalmazhatja az URL-t (és benne a tokent), ezért nem adjuk tovább.
         raise NotificationChannelError(

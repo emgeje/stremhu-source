@@ -22,11 +22,11 @@ import { Progress } from '@/shared/components/ui/progress'
 import { Separator } from '@/shared/components/ui/separator'
 import type { DiskAlertLevelEnum } from '@/shared/lib/source/source-client'
 import { cn } from '@/shared/lib/utils'
-import { formatFilesize } from '@/shared/utils/file.util'
 import {
   getDiskStatus,
   getNotificationSettings,
 } from '@/shared/queries/notifications'
+import { formatFilesize } from '@/shared/utils/file.util'
 
 const levelMap: Record<
   DiskAlertLevelEnum,

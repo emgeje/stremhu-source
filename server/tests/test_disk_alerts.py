@@ -3,12 +3,13 @@ import asyncio
 import pytest
 
 from app.modules.notifications import service as notifications_service_module
-from app.modules.notifications.disk import DiskUsage, classify_usage
+from app.modules.notifications.disk import DiskUsage, classify_usage, worst_usage
 from app.modules.notifications.service import NotificationsService
 from app.modules.settings.enums import DiskAlertLevelEnum as Level
 from app.modules.settings.schemas.internal import (
     DiskAlertSettings,
     DiskAlertState,
+    EmailNotificationSettings,
     NotificationSettings,
     TelegramNotificationSettings,
 )
@@ -160,7 +161,7 @@ def test_seed_mode_counts_evictable_torrents_as_free(monkeypatch):
     storage_service = FakeStorageService(
         SimpleNamespace(
             capacity_bytes=1000 * GIB,
-            free_bytes=30 * GIB,
+            available_bytes=30 * GIB,
             evictable_bytes=400 * GIB,
         )
     )
@@ -178,3 +179,92 @@ def test_seed_mode_counts_evictable_torrents_as_free(monkeypatch):
     # Seed mód nélkül a sima lemezhasználat számít
     settings_service.find_system = lambda: SystemSettings()  # type: ignore[attr-defined]
     assert classify_usage(service._collect_usages()[0], SETTINGS) == Level.CRITICAL
+
+
+def test_exceeded_manual_limit_reduces_reclaimable_space(monkeypatch):
+    from app.modules.settings.schemas.internal import SystemSettings
+    from app.modules.storage.schemas.internal import StorageModeEnum, StorageStatus
+
+    monkeypatch.setattr(notifications_service_module, "collect_disk_usages", lambda: [])
+    settings_service = FakeSettingsService()
+    settings_service.find_system = lambda: SystemSettings(  # type: ignore[attr-defined]
+        seed_until_space_needed=True, storage_limit_bytes=1000 * GIB
+    )
+    status = StorageStatus(
+        mode=StorageModeEnum.MANUAL,
+        capacity_bytes=1000 * GIB,
+        used_bytes=1200 * GIB,
+        free_bytes=0,
+        pending_bytes=0,
+        reserve_bytes=5 * GIB,
+        disk_total_bytes=4000 * GIB,
+        disk_free_bytes=2000 * GIB,
+        evictable_count=30,
+        evictable_bytes=300 * GIB,
+    )
+    service = NotificationsService(
+        settings_service,  # type: ignore[arg-type]
+        FakeStorageService(status),  # type: ignore[arg-type]
+    )
+
+    # A 300 GiB törlése után 900 GiB marad az 1000-ből
+    assert service._collect_usages()[0].percent == 90.0
+
+
+def test_nearly_full_small_disk_is_not_hidden_by_larger_one():
+    large = usage(85)
+    small = DiskUsage(
+        path="/system", total=5 * GIB, used=int(4.2 * GIB), free=int(0.8 * GIB)
+    )
+    settings = DiskAlertSettings(warning_percent=90, critical_percent=95)
+
+    assert small.percent < large.percent
+    assert worst_usage([large, small], settings) is small
+
+
+@pytest.mark.parametrize("bot_token", ["1:a\nb", "1:ab"])
+def test_unexpected_channel_error_does_not_resend_email(monkeypatch, bot_token):
+    sent = []
+
+    async def fake_send_email(_settings, message):
+        sent.append(message)
+
+    async def broken_send_telegram(_settings, _message):
+        raise RuntimeError("váratlan")
+
+    monkeypatch.setattr(notifications_service_module, "send_email", fake_send_email)
+    if "\n" not in bot_token:
+        monkeypatch.setattr(
+            notifications_service_module, "send_telegram", broken_send_telegram
+        )
+    monkeypatch.setattr(
+        notifications_service_module, "collect_disk_usages", lambda: [usage(97)]
+    )
+
+    settings_service = FakeSettingsService()
+    settings_service.notifications.email = EmailNotificationSettings(enabled=True)
+    settings_service.notifications.telegram.bot_token = bot_token
+    service = NotificationsService(settings_service)  # type: ignore[arg-type]
+
+    for _ in range(3):
+        asyncio.run(service.check_disk_space())
+
+    assert len(sent) == 1
+    assert settings_service.state.level == Level.CRITICAL
+
+
+def test_email_encoding_error_is_reported(monkeypatch):
+    from app.modules.notifications import channels
+    from app.modules.notifications.messages import NotificationMessage
+
+    def fail(*_):
+        "jelszóő".encode("ascii")
+
+    monkeypatch.setattr(channels, "_send_email_sync", fail)
+
+    with pytest.raises(channels.NotificationChannelError, match="karaktert"):
+        asyncio.run(
+            channels.send_email(
+                EmailNotificationSettings(), NotificationMessage(title="t", summary="s")
+            )
+        )

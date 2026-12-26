@@ -78,7 +78,7 @@ class NotificationsService:
         reclaimable = (
             status.evictable_bytes if system_settings.seed_until_space_needed else 0
         )
-        free = min(status.capacity_bytes, status.free_bytes + reclaimable)
+        free = min(status.capacity_bytes, max(0, status.available_bytes + reclaimable))
         downloads_path = str(config.downloads_dir)
         storage_usage = DiskUsage(
             path=downloads_path,
@@ -176,7 +176,7 @@ class NotificationsService:
         settings = self.get_settings()
         state = self._settings_service.get_disk_alert_state()
         usages = self._collect_usages()
-        usage = worst_usage(usages)
+        usage = worst_usage(usages, settings.disk_alert, state.level)
 
         level = (
             classify_usage(usage, settings.disk_alert, state.level)
@@ -239,6 +239,11 @@ class NotificationsService:
                 sent += 1
             except NotificationChannelError as e:
                 logger.error(f"‼️ E-mail értesítés sikertelen: {e}")
+            except Exception as e:
+                # Egy csatorna váratlan hibája nem akadályozhatja a többit, és az
+                # állapot mentését sem, különben minden körben újraküldenénk.
+                # A hiba szövege titkot tartalmazhat, ezért csak a típusát naplózzuk.
+                logger.error(f"‼️ E-mail értesítés váratlan hibája: {type(e).__name__}")
 
         if settings.telegram.enabled:
             try:
@@ -246,15 +251,22 @@ class NotificationsService:
                 sent += 1
             except NotificationChannelError as e:
                 logger.error(f"‼️ Telegram értesítés sikertelen: {e}")
+            except Exception as e:
+                # Egy csatorna váratlan hibája nem akadályozhatja a többit, és az
+                # állapot mentését sem, különben minden körben újraküldenénk.
+                # A hiba szövege titkot tartalmazhat, ezért csak a típusát naplózzuk.
+                logger.error(
+                    f"‼️ Telegram értesítés váratlan hibája: {type(e).__name__}"
+                )
 
         return sent
 
     async def send_test(self, channel: NotificationChannelEnum) -> None:
         settings = self.get_settings()
-        usage = worst_usage(self._collect_usages()) or DiskUsage(
-            path="-", total=0, used=0, free=0
-        )
         state = self._settings_service.get_disk_alert_state()
+        usage = worst_usage(
+            self._collect_usages(), settings.disk_alert, state.level
+        ) or DiskUsage(path="-", total=0, used=0, free=0)
         message = build_disk_message(
             level=classify_usage(usage, settings.disk_alert, state.level),
             usage=usage,
@@ -288,12 +300,12 @@ class NotificationsService:
         if not settings.email.enabled and not settings.telegram.enabled:
             return
 
-        usage = worst_usage(self._collect_usages())
+        state = self._settings_service.get_disk_alert_state()
+        usage = worst_usage(self._collect_usages(), alert, state.level)
         if not usage:
             logger.warning("⚠️ A tárhely telítettsége nem kérdezhető le.")
             return
 
-        state = self._settings_service.get_disk_alert_state()
         level = classify_usage(usage, alert, state.level)
         now = int(time.time())
 

@@ -76,12 +76,6 @@ def collect_disk_usages(paths: list[Path] | None = None) -> list[DiskUsage]:
     return usages
 
 
-def worst_usage(usages: list[DiskUsage]) -> DiskUsage | None:
-    if not usages:
-        return None
-    return max(usages, key=lambda usage: (usage.percent, -usage.free))
-
-
 def _raw_level(
     percent: float, free: int, settings: DiskAlertSettings, offset: float = 0.0
 ) -> DiskAlertLevelEnum:
@@ -114,3 +108,24 @@ def classify_usage(
     if sticky_level.severity >= previous_level.severity:
         return previous_level
     return sticky_level
+
+
+def worst_usage(
+    usages: list[DiskUsage],
+    settings: DiskAlertSettings,
+    previous_level: DiskAlertLevelEnum = DiskAlertLevelEnum.OK,
+) -> DiskUsage | None:
+    """A legsúlyosabb szintű tárhely, azonos szintnél a telítettebb.
+
+    A százalék önmagában nem elég: egy kis lemez alacsonyabb telítettségnél is
+    betelhet (`FULL_FREE_BYTES`)."""
+    if not usages:
+        return None
+    return max(
+        usages,
+        key=lambda usage: (
+            classify_usage(usage, settings, previous_level).severity,
+            usage.percent,
+            -usage.free,
+        ),
+    )

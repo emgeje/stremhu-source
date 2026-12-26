@@ -641,6 +641,26 @@ def test_bithumen_login_resets_cached_user_id():
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("status_code", [403, 429, 503])
+def test_login_rejects_error_page(status_code):
+    """Hibaoldal (pl. Cloudflare) után nem írhatjuk felül a működő adatokat."""
+
+    async def scenario() -> None:
+        definition = BithumenIndexerDefinition(None)
+        definition._client._transport = httpx.MockTransport(
+            lambda _: httpx.Response(status_code, html="Just a moment...")
+        )
+        definition._client._mounts = {}
+
+        with pytest.raises(AuthenticationOtherException):
+            await definition.login(
+                IndexerDefinitionLogin(username="user", password="password")
+            )
+        await definition.close()
+
+    asyncio.run(scenario())
+
+
 def test_cancel_during_commit_keeps_client_and_database_in_sync(
     session_factory, monkeypatch
 ):
